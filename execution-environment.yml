@@ -1,0 +1,19 @@
+---
+# Optional. Use this only if the default EE lacks kubernetes.core, the Python
+# kubernetes client or git.
+#   ansible-builder build -t quay.io/<you>/ee-fleet-upgrade:1.0 -f execution-environment.yml
+version: 3
+images:
+  base_image:
+    name: registry.redhat.io/ansible-automation-platform-25/ee-minimal-rhel9:latest
+options:
+  package_manager_path: /usr/bin/microdnf
+dependencies:
+  galaxy:
+    collections:
+      - name: kubernetes.core
+        version: ">=3.0.0"
+  python:
+    - kubernetes>=24.2.0
+  system:
+    - git [platform:rpm]

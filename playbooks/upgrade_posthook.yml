@@ -1,0 +1,63 @@
+---
+# ClusterCurator POSTHOOK: runs after ACM reports the upgrade finished.
+# EUS mode: unpauses worker pools, waits for them to roll, then validates.
+#
+# Extra vars (set by the ClusterCurator hook):
+#   cluster_name, upgrade_mode (single-hop|eus), target_version, intermediate_version
+#   smoke_test_urls (optional list)
+
+- name: Posthook | get access to the managed cluster (via ACM hub)
+  hosts: localhost
+  gather_facts: false
+  roles:
+    - spoke_auth
+
+- name: Posthook | validate the managed cluster
+  hosts: localhost
+  gather_facts: false
+  module_defaults:
+    group/kubernetes.core.k8s:
+      host: "{{ spoke_api }}"
+      api_key: "{{ spoke_token }}"
+      ca_cert: "{{ spoke_ca_file }}"
+      validate_certs: "{{ spoke_validate_certs | default(true) }}"
+  tasks:
+    - name: Post-flight
+      block:
+        - name: Upgrade outcome (and EUS worker unpause)
+          ansible.builtin.include_role:
+            name: postflight
+
+        - name: Cluster health
+          ansible.builtin.include_role:
+            name: cluster_health
+          vars:
+            health_phase: post
+            health_require_not_progressing: true
+
+        - name: Gate - flag the cluster if anything FAILED
+          ansible.builtin.assert:
+            that: failed_checks | length == 0
+            fail_msg: "Post-upgrade validation FAILED: {{ failed_checks | join('; ') }}"
+            success_msg: "Post-upgrade validation passed"
+          vars:
+            failed_checks: >-
+              {{ upgrade_checks | selectattr('result', 'equalto', 'FAIL')
+                 | map(attribute='name') | list }}
+
+      rescue:
+        - name: Remember what failed
+          ansible.builtin.set_fact:
+            hook_error: "{{ ansible_failed_task.name }}: {{ ansible_failed_result.msg | default('see job output') }}"
+
+      always:
+        - name: Record evidence
+          ansible.builtin.include_role:
+            name: evidence
+          vars:
+            evidence_phase: posthook
+
+    - name: Fail the hook so ClusterCurator marks the curation failed
+      ansible.builtin.fail:
+        msg: "{{ hook_error }}"
+      when: hook_error is defined

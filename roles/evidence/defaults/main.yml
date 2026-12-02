@@ -1,0 +1,14 @@
+---
+# Git repo for the audit trail, HTTPS URL without credentials,
+# e.g. https://github.com/<org>/ocp-upgrade-evidence.git
+# Leave empty to skip the push (the report is still printed and set_stats'd).
+evidence_repo_url: ""
+evidence_branch: main
+evidence_path_prefix: evidence
+
+# Injected by the "Git Evidence Repo" AAP credential type
+evidence_git_user: "{{ lookup('ansible.builtin.env', 'GIT_EVIDENCE_USER') }}"
+evidence_git_token: "{{ lookup('ansible.builtin.env', 'GIT_EVIDENCE_TOKEN') }}"
+evidence_git_author: "AAP Fleet Upgrade <aap-fleet-upgrade@example.com>"
+
+evidence_phase: prehook

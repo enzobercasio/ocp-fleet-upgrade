@@ -1,0 +1,84 @@
+---
+# Runs against the ACM HUB (credentials come from the "ACM Hub" AAP credential,
+# injected as K8S_AUTH_HOST / K8S_AUTH_API_KEY env vars).
+# Result: facts spoke_api, spoke_token, spoke_ca_file for talking to the managed cluster.
+# One hub credential serves the whole fleet: no per-cluster kubeconfigs stored in AAP.
+
+- name: Resolve the managed cluster this hook runs for
+  ansible.builtin.set_fact:
+    upgrade_cluster: >-
+      {{ cluster_name
+         | default(target_clusters[0] if (target_clusters is defined and target_clusters | length > 0) else '') }}
+
+- name: Fail if no cluster name was passed in
+  ansible.builtin.assert:
+    that: upgrade_cluster | length > 0
+    fail_msg: >-
+      No cluster name received. Set extra_vars.cluster_name in the ClusterCurator hook
+      (playbooks/templates/clustercurator.yaml.j2 does this for you).
+    quiet: true
+
+- name: Read the ManagedCluster from the hub
+  kubernetes.core.k8s_info:
+    api_version: cluster.open-cluster-management.io/v1
+    kind: ManagedCluster
+    name: "{{ upgrade_cluster }}"
+  register: spoke_mc
+
+- name: Fail if the ManagedCluster does not exist
+  ansible.builtin.assert:
+    that: spoke_mc.resources | length == 1
+    fail_msg: "ManagedCluster {{ upgrade_cluster }} not found on the hub"
+    quiet: true
+
+- name: Read the ManagedServiceAccount token secret
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: Secret
+    namespace: "{{ upgrade_cluster }}"
+    name: "{{ msa_name }}"
+  register: spoke_msa_secret
+  no_log: true
+
+- name: Fail if the token secret is missing
+  ansible.builtin.assert:
+    that: spoke_msa_secret.resources | length == 1
+    fail_msg: >-
+      Secret {{ upgrade_cluster }}/{{ msa_name }} not found. Run playbooks/onboard_cluster.yml
+      for this cluster first.
+    quiet: true
+
+- name: Set managed cluster connection facts
+  ansible.builtin.set_fact:
+    spoke_api: >-
+      {{ spoke_api_url if spoke_api_url | length > 0 else
+         ((spoke_mc.resources[0].spec.managedClusterClientConfigs | default([{}]))[0].url | default('')) }}
+    spoke_token: "{{ spoke_msa_secret.resources[0].data.token | b64decode }}"
+  no_log: true
+
+- name: Fail if the API URL could not be found
+  ansible.builtin.assert:
+    that: spoke_api | length > 0
+    fail_msg: "No API URL for {{ upgrade_cluster }}. Set spoke_api_url."
+    quiet: true
+
+- name: Create a temp file for the managed cluster CA
+  ansible.builtin.tempfile:
+    state: file
+    suffix: .crt
+  register: spoke_ca_tmp
+
+- name: Write the managed cluster CA bundle
+  ansible.builtin.copy:
+    dest: "{{ spoke_ca_tmp.path }}"
+    content: "{{ spoke_msa_secret.resources[0].data['ca.crt'] | b64decode }}"
+    mode: "0600"
+  no_log: true
+
+- name: Remember the CA file path
+  ansible.builtin.set_fact:
+    spoke_ca_file: "{{ spoke_ca_tmp.path }}"
+
+- name: Show the target
+  ansible.builtin.debug:
+    msg: "Hook target: {{ upgrade_cluster }} -> {{ spoke_api }}"

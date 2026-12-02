@@ -1,0 +1,95 @@
+---
+# Builds the evidence report for this hook run and commits it to Git.
+# Called from an `always:` block, so it runs even when a check fails.
+# hook_error is set by the playbook's `rescue:` when a task failed.
+
+- name: Build the evidence report
+  ansible.builtin.set_fact:
+    upgrade_report:
+      cluster: "{{ upgrade_cluster | default('unknown') }}"
+      phase: "{{ evidence_phase }}"
+      timestamp_utc: "{{ now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ') }}"
+      aap_job_id: "{{ tower_job_id | default(awx_job_id | default('local')) }}"
+      aap_job_launched_by: "{{ tower_user_name | default(awx_user_name | default('cli')) }}"
+      upgrade_mode: "{{ upgrade_mode | default('') }}"
+      current_version: "{{ current_version | default('') }}"
+      intermediate_version: "{{ intermediate_version | default('') }}"
+      target_version: "{{ target_version | default('') }}"
+      checks: "{{ upgrade_checks | default([]) }}"
+      overall: >-
+        {{ 'FAIL' if (upgrade_checks | default([]) | selectattr('result', 'equalto', 'FAIL') | list | length > 0)
+           or hook_error is defined
+           else 'PASS' }}
+      failed_task: "{{ hook_error | default('') }}"
+
+- name: Show the evidence report
+  ansible.builtin.debug:
+    var: upgrade_report
+
+- name: Publish the report to later workflow nodes
+  ansible.builtin.set_stats:
+    data:
+      upgrade_report: "{{ upgrade_report }}"
+
+- name: Push evidence to Git
+  when: evidence_repo_url | length > 0
+  block:
+    - name: Create a working directory
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: evidence
+      register: evidence_dir
+
+    - name: Clone the evidence repo
+      ansible.builtin.git:
+        repo: "{{ evidence_repo_url | regex_replace('^https://', 'https://' ~ (evidence_git_user | urlencode) ~ ':' ~ (evidence_git_token | urlencode) ~ '@') }}"
+        dest: "{{ evidence_dir.path }}/repo"
+        version: "{{ evidence_branch }}"
+      no_log: true
+
+    - name: Set evidence file names
+      ansible.builtin.set_fact:
+        evidence_stem: >-
+          {{ evidence_path_prefix }}/{{ upgrade_report.cluster }}/{{ now(utc=true, fmt='%Y%m%dT%H%M%SZ') }}_{{ evidence_phase }}_job{{ upgrade_report.aap_job_id }}
+
+    - name: Create the cluster folder
+      ansible.builtin.file:
+        path: "{{ evidence_dir.path }}/repo/{{ evidence_path_prefix }}/{{ upgrade_report.cluster }}"
+        state: directory
+        mode: "0755"
+
+    - name: Write the JSON report
+      ansible.builtin.copy:
+        dest: "{{ evidence_dir.path }}/repo/{{ evidence_stem }}.json"
+        content: "{{ upgrade_report | to_nice_json }}\n"
+        mode: "0644"
+
+    - name: Write the Markdown report
+      ansible.builtin.template:
+        src: report.md.j2
+        dest: "{{ evidence_dir.path }}/repo/{{ evidence_stem }}.md"
+        mode: "0644"
+
+    - name: Commit and push
+      ansible.builtin.shell: |
+        set -e
+        git add -A
+        git -c user.name="{{ evidence_git_author | regex_replace(' <.*$', '') }}" \
+            -c user.email="{{ evidence_git_author | regex_search('<(.*)>', '\1') | first }}" \
+            commit -m "{{ upgrade_report.cluster }}: {{ evidence_phase }} {{ upgrade_report.overall }} (AAP job {{ upgrade_report.aap_job_id }})"
+        git pull --rebase origin {{ evidence_branch }}
+        git push origin HEAD:{{ evidence_branch }}
+      args:
+        chdir: "{{ evidence_dir.path }}/repo"
+      register: evidence_push
+      retries: 3
+      delay: 5
+      until: evidence_push.rc == 0
+      changed_when: true
+
+  always:
+    - name: Clean up the working directory
+      ansible.builtin.file:
+        path: "{{ evidence_dir.path }}"
+        state: absent
+      when: evidence_dir.path is defined

@@ -1,0 +1,5 @@
+---
+# Post-upgrade we also require no ClusterOperator to be Progressing
+health_require_not_progressing: false
+# Label used in the evidence report, e.g. "pre" or "post"
+health_phase: pre

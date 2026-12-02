@@ -1,0 +1,50 @@
+---
+# Upgrade-specific validation. Runs against the MANAGED cluster after ClusterCurator
+# reports the upgrade done. Generic health (operators, nodes, pools) is in cluster_health.
+
+- name: Initialise post-flight lists
+  ansible.builtin.set_fact:
+    upgrade_checks: "{{ upgrade_checks | default([]) }}"
+    smoke_failures: []
+
+- name: Unpause worker pools (EUS-to-EUS)
+  ansible.builtin.include_tasks: unpause_workers.yml
+  when: upgrade_mode == 'eus'
+
+- name: Read ClusterVersion
+  kubernetes.core.k8s_info:
+    api_version: config.openshift.io/v1
+    kind: ClusterVersion
+    name: version
+  register: post_cv
+
+- name: Get the latest history entry
+  ansible.builtin.set_fact:
+    post_latest: "{{ post_cv.resources[0].status.history[0] }}"
+
+- name: Run smoke tests
+  ansible.builtin.uri:
+    url: "{{ item }}"
+    validate_certs: "{{ smoke_test_validate_certs }}"
+    status_code: [200]
+    timeout: 15
+  loop: "{{ smoke_test_urls }}"
+  register: smoke
+  failed_when: false
+
+- name: Collect smoke test failures
+  ansible.builtin.set_fact:
+    smoke_failures: "{{ smoke.results | default([]) | rejectattr('status', 'equalto', 200) | map(attribute='item') | list }}"
+
+- name: Record post-flight results
+  ansible.builtin.set_fact:
+    upgrade_checks: >-
+      {{ upgrade_checks + [
+           {'name': 'ClusterVersion reached ' ~ target_version,
+            'result': 'PASS' if (post_latest.version == target_version and post_latest.state == 'Completed') else 'FAIL',
+            'detail': post_latest.version ~ ' ' ~ post_latest.state},
+           {'name': 'Application smoke tests',
+            'result': 'PASS' if smoke_failures | length == 0 else 'WARN',
+            'detail': (smoke_failures | join(', ')) if smoke_failures
+                      else ((smoke_test_urls | length) ~ ' URL(s) OK' if smoke_test_urls else 'no URLs configured')}
+         ] }}

@@ -1,0 +1,41 @@
+apiVersion: work.open-cluster-management.io/v1
+kind: ManifestWork
+metadata:
+  name: {{ msa_name }}-rbac
+  namespace: {{ cluster_name }}
+spec:
+  workload:
+    manifests:
+      # Least privilege for the hooks: read cluster state, pause/unpause MCPs.
+      - apiVersion: rbac.authorization.k8s.io/v1
+        kind: ClusterRole
+        metadata:
+          name: {{ msa_name }}
+        rules:
+          - apiGroups: ["config.openshift.io"]
+            resources: ["clusterversions", "clusteroperators"]
+            verbs: ["get", "list", "watch"]
+          - apiGroups: [""]
+            resources: ["nodes"]
+            verbs: ["get", "list", "watch"]
+          - apiGroups: ["machineconfiguration.openshift.io"]
+            resources: ["machineconfigpools"]
+            verbs: ["get", "list", "watch", "patch"]
+          - apiGroups: ["policy"]
+            resources: ["poddisruptionbudgets"]
+            verbs: ["get", "list"]
+          - apiGroups: ["apiserver.openshift.io"]
+            resources: ["apirequestcounts"]
+            verbs: ["get", "list"]
+      - apiVersion: rbac.authorization.k8s.io/v1
+        kind: ClusterRoleBinding
+        metadata:
+          name: {{ msa_name }}
+        roleRef:
+          apiGroup: rbac.authorization.k8s.io
+          kind: ClusterRole
+          name: {{ msa_name }}
+        subjects:
+          - kind: ServiceAccount
+            name: {{ msa_name }}
+            namespace: {{ msa_spoke_namespace }}

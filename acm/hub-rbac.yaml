@@ -1,0 +1,66 @@
+# Hub-side identity for AAP (the "ACM Hub" credential).
+# Apply once on the ACM hub:  oc apply -f acm/hub-rbac.yaml
+# Token:  oc get secret aap-fleet-upgrade-token -n aap-fleet-upgrade -o jsonpath='{.data.token}' | base64 -d
+#
+# Demo scope: cluster-wide. For production, swap the secrets rule for per-cluster-namespace
+# RoleBindings so AAP can read only the aap-upgrade-hooks / aap-credential secrets.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: aap-fleet-upgrade
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: aap-fleet-upgrade
+  namespace: aap-fleet-upgrade
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: aap-fleet-upgrade-token
+  namespace: aap-fleet-upgrade
+  annotations:
+    kubernetes.io/service-account.name: aap-fleet-upgrade
+type: kubernetes.io/service-account-token
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: aap-fleet-upgrade
+rules:
+  - apiGroups: ["cluster.open-cluster-management.io"]
+    resources: ["managedclusters"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["cluster.open-cluster-management.io"]
+    resources: ["clustercurators"]
+    verbs: ["get", "list", "watch", "create", "update", "patch"]
+  - apiGroups: ["authentication.open-cluster-management.io"]
+    resources: ["managedserviceaccounts"]
+    verbs: ["get", "list", "create", "update", "patch"]
+  - apiGroups: ["addon.open-cluster-management.io"]
+    resources: ["managedclusteraddons"]
+    verbs: ["get", "list", "create", "update", "patch"]
+  - apiGroups: ["work.open-cluster-management.io"]
+    resources: ["manifestworks"]
+    verbs: ["get", "list", "create", "update", "patch"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "create", "update", "patch"]
+  - apiGroups: ["tower.ansible.com"]
+    resources: ["ansiblejobs"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: aap-fleet-upgrade
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: aap-fleet-upgrade
+subjects:
+  - kind: ServiceAccount
+    name: aap-fleet-upgrade
+    namespace: aap-fleet-upgrade

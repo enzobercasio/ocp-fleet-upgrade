@@ -1,0 +1,24 @@
+# Upgrade evidence: {{ upgrade_report.cluster }} ({{ upgrade_report.phase }})
+
+| Field | Value |
+|---|---|
+| Overall | **{{ upgrade_report.overall }}** |
+| Timestamp (UTC) | {{ upgrade_report.timestamp_utc }} |
+| AAP job | {{ upgrade_report.aap_job_id }} (launched by {{ upgrade_report.aap_job_launched_by }}) |
+| Upgrade mode | {{ upgrade_report.upgrade_mode }} |
+| Version at check time | {{ upgrade_report.current_version }} |
+{% if upgrade_report.intermediate_version %}
+| Intermediate version | {{ upgrade_report.intermediate_version }} |
+{% endif %}
+| Target version | {{ upgrade_report.target_version }} |
+{% if upgrade_report.failed_task %}
+| Failed task | {{ upgrade_report.failed_task }} |
+{% endif %}
+
+## Checks
+
+| Check | Result | Detail |
+|---|---|---|
+{% for c in upgrade_report.checks %}
+| {{ c.name }} | {{ c.result }} | {{ c.detail | replace('|', '/') }} |
+{% endfor %}

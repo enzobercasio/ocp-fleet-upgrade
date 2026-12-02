@@ -1,0 +1,53 @@
+# The demo's planted failure: one replica plus minAvailable: 1 means
+# disruptionsAllowed = 0, so a node drain would hang. The prehook catches it and
+# ClusterCurator never starts the upgrade.
+#
+#   oc --context spoke-01 apply -f demo/pdb-blocker.yaml    # break it
+#   oc --context spoke-01 delete -f demo/pdb-blocker.yaml   # fix it, then re-run
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: demo-upgrade-blocker
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: legacy-singleton
+  namespace: demo-upgrade-blocker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: legacy-singleton
+  template:
+    metadata:
+      labels:
+        app: legacy-singleton
+    spec:
+      containers:
+        - name: app
+          image: registry.access.redhat.com/ubi9/ubi-minimal:latest
+          command: ["sleep", "infinity"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: legacy-singleton
+  namespace: demo-upgrade-blocker
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: legacy-singleton

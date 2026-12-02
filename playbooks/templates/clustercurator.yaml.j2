@@ -1,0 +1,36 @@
+apiVersion: cluster.open-cluster-management.io/v1beta1
+kind: ClusterCurator
+metadata:
+  name: {{ cluster_name }}
+  namespace: {{ cluster_name }}
+  labels:
+    app.kubernetes.io/managed-by: aap-fleet-upgrade
+spec:
+  desiredCuration: upgrade
+  upgrade:
+    channel: {{ upgrade_channel }}
+    desiredUpdate: "{{ target_version }}"
+{% if upgrade_mode == 'eus' %}
+    # EUS-to-EUS: control plane goes current -> intermediate -> target.
+    # Workers stay paused (prehook) and roll once at the end (posthook).
+    intermediateUpdate: "{{ intermediate_version }}"
+{% endif %}
+    monitorTimeout: {{ monitor_timeout }}
+    towerAuthSecret: {{ tower_auth_secret }}
+    prehook:
+      - name: "{{ prehook_template }}"
+        type: Job
+        extra_vars:
+          cluster_name: {{ cluster_name }}
+          upgrade_mode: {{ upgrade_mode }}
+          target_version: "{{ target_version }}"
+          intermediate_version: "{{ intermediate_version }}"
+    posthook:
+      - name: "{{ posthook_template }}"
+        type: Job
+        extra_vars:
+          cluster_name: {{ cluster_name }}
+          upgrade_mode: {{ upgrade_mode }}
+          target_version: "{{ target_version }}"
+          intermediate_version: "{{ intermediate_version }}"
+          smoke_test_urls: {{ smoke_test_urls | to_json }}

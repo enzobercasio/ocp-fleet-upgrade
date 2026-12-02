@@ -1,0 +1,26 @@
+---
+# EUS-to-EUS only: pause every non-master pool so workers skip the intermediate
+# version and reboot once. postflight/tasks/unpause_workers.yml undoes this.
+
+- name: Read MachineConfigPools
+  kubernetes.core.k8s_info:
+    api_version: machineconfiguration.openshift.io/v1
+    kind: MachineConfigPool
+  register: pause_mcp
+
+- name: Pause non-master MachineConfigPools
+  kubernetes.core.k8s:
+    api_version: machineconfiguration.openshift.io/v1
+    kind: MachineConfigPool
+    name: "{{ item }}"
+    state: patched
+    definition:
+      spec:
+        paused: true
+  loop: "{{ pause_mcp.resources | map(attribute='metadata.name') | reject('equalto', 'master') | list }}"
+
+- name: Record the pause in the evidence
+  ansible.builtin.set_fact:
+    upgrade_checks: >-
+      {{ upgrade_checks + [{'name': 'Worker pools paused for EUS-to-EUS', 'result': 'PASS',
+         'detail': pause_mcp.resources | map(attribute='metadata.name') | reject('equalto', 'master') | join(', ')}] }}

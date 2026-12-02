@@ -1,0 +1,166 @@
+---
+# AAP objects for phase 1, applied by aap/configure_aap.yml (infra.aap_configuration).
+# Secrets come in as extra vars (vault them, don't commit them):
+#   hub_api_url, hub_token, evidence_repo_url, evidence_git_user, evidence_git_token,
+#   aap_hook_token, project_scm_url
+
+aap_org: Default
+project_scm_url: https://github.com/<you>/ocp-fleet-upgrade.git
+project_scm_branch: main
+fleet_ee: Default execution environment
+
+controller_credential_types:
+  - name: Git Evidence Repo
+    kind: cloud
+    description: Push upgrade evidence to Git over HTTPS
+    inputs:
+      fields:
+        - id: username
+          type: string
+          label: Git username
+        - id: token
+          type: string
+          label: Git token
+          secret: true
+      required: [username, token]
+    injectors:
+      env:
+        GIT_EVIDENCE_USER: !unsafe "{{ username }}"
+        GIT_EVIDENCE_TOKEN: !unsafe "{{ token }}"
+
+  - name: ACM Hook AAP Token
+    kind: cloud
+    description: AAP URL + token written into each cluster's towerAuthSecret at onboarding
+    inputs:
+      fields:
+        - id: host
+          type: string
+          label: AAP URL
+        - id: token
+          type: string
+          label: AAP token
+          secret: true
+      required: [host, token]
+    injectors:
+      extra_vars:
+        aap_hook_host: !unsafe "{{ host }}"
+        aap_hook_token: !unsafe "{{ token }}"
+
+controller_credentials:
+  - name: ACM Hub
+    organization: "{{ aap_org }}"
+    credential_type: OpenShift or Kubernetes API Bearer Token
+    inputs:
+      host: "{{ hub_api_url }}"
+      bearer_token: "{{ hub_token }}"
+      verify_ssl: true
+
+  - name: Git Evidence Repo
+    organization: "{{ aap_org }}"
+    credential_type: Git Evidence Repo
+    inputs:
+      username: "{{ evidence_git_user }}"
+      token: "{{ evidence_git_token }}"
+
+  - name: ACM Hook AAP Token
+    organization: "{{ aap_org }}"
+    credential_type: ACM Hook AAP Token
+    inputs:
+      host: "{{ aap_hostname }}"
+      token: "{{ aap_hook_token }}"
+
+controller_projects:
+  - name: OCP Fleet Upgrade
+    organization: "{{ aap_org }}"
+    scm_type: git
+    scm_url: "{{ project_scm_url }}"
+    scm_branch: "{{ project_scm_branch }}"
+    scm_update_on_launch: true
+    wait: true
+
+controller_inventories:
+  - name: OCP Fleet Upgrade - Localhost
+    organization: "{{ aap_org }}"
+
+controller_hosts:
+  - name: localhost
+    inventory: OCP Fleet Upgrade - Localhost
+    variables:
+      ansible_connection: local
+      ansible_python_interpreter: !unsafe "{{ ansible_playbook_python }}"
+
+# ask_variables_on_launch MUST be true on the hook templates, or AAP drops the
+# extra_vars that ClusterCurator sends (cluster_name, target_version, ...).
+controller_templates:
+  - name: OCP Upgrade - Prehook
+    organization: "{{ aap_org }}"
+    project: OCP Fleet Upgrade
+    inventory: OCP Fleet Upgrade - Localhost
+    playbook: playbooks/upgrade_prehook.yml
+    execution_environment: "{{ fleet_ee }}"
+    credentials: [ACM Hub, Git Evidence Repo]
+    ask_variables_on_launch: true
+    extra_vars:
+      evidence_repo_url: "{{ evidence_repo_url }}"
+
+  - name: OCP Upgrade - Posthook
+    organization: "{{ aap_org }}"
+    project: OCP Fleet Upgrade
+    inventory: OCP Fleet Upgrade - Localhost
+    playbook: playbooks/upgrade_posthook.yml
+    execution_environment: "{{ fleet_ee }}"
+    credentials: [ACM Hub, Git Evidence Repo]
+    ask_variables_on_launch: true
+    timeout: 10800
+    extra_vars:
+      evidence_repo_url: "{{ evidence_repo_url }}"
+
+  - name: OCP Upgrade - Trigger
+    organization: "{{ aap_org }}"
+    project: OCP Fleet Upgrade
+    inventory: OCP Fleet Upgrade - Localhost
+    playbook: playbooks/trigger_upgrade.yml
+    execution_environment: "{{ fleet_ee }}"
+    credentials: [ACM Hub]
+    ask_variables_on_launch: true
+    survey_enabled: true
+    survey_spec:
+      name: Upgrade request
+      description: Start a ClusterCurator upgrade
+      spec:
+        - question_name: Managed cluster name
+          variable: cluster_name
+          type: text
+          required: true
+        - question_name: Upgrade mode
+          variable: upgrade_mode
+          type: multiplechoice
+          choices: [single-hop, eus]
+          default: single-hop
+          required: true
+        - question_name: Target version (e.g. 4.21.5)
+          variable: target_version
+          type: text
+          required: true
+        - question_name: Intermediate version (EUS mode only, e.g. 4.21.5)
+          variable: intermediate_version
+          type: text
+          required: false
+
+  - name: OCP Upgrade - Onboard Cluster
+    organization: "{{ aap_org }}"
+    project: OCP Fleet Upgrade
+    inventory: OCP Fleet Upgrade - Localhost
+    playbook: playbooks/onboard_cluster.yml
+    execution_environment: "{{ fleet_ee }}"
+    credentials: [ACM Hub, ACM Hook AAP Token]
+    ask_variables_on_launch: true
+    survey_enabled: true
+    survey_spec:
+      name: Onboard cluster
+      description: Prepare a managed cluster for hook-driven upgrades
+      spec:
+        - question_name: Managed cluster name
+          variable: cluster_name
+          type: text
+          required: true

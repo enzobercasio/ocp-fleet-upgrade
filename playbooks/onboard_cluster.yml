@@ -1,0 +1,100 @@
+---
+# One-time onboarding of a managed cluster for hook-driven upgrades. Runs on the ACM hub.
+# Creates, in the cluster namespace on the hub:
+#   1. managed-serviceaccount add-on (if not there)
+#   2. ManagedServiceAccount -> ACM creates the SA on the spoke and syncs its token to the hub
+#   3. ManifestWork -> least-privilege ClusterRole/Binding for that SA on the spoke
+#   4. towerAuthSecret -> lets ClusterCurator launch AAP job templates
+#
+#   ansible-playbook playbooks/onboard_cluster.yml -e cluster_name=spoke-01 \
+#     -e aap_hook_host=https://aap.example.com -e aap_hook_token=<token>
+# In AAP, the "ACM Hook AAP Token" credential type injects aap_hook_host/aap_hook_token.
+
+- name: Onboard a managed cluster for ClusterCurator upgrades
+  hosts: localhost
+  gather_facts: false
+  vars:
+    msa_name: aap-upgrade-hooks
+    msa_spoke_namespace: open-cluster-management-agent-addon
+    tower_auth_secret: aap-credential
+  tasks:
+    - name: Validate inputs
+      ansible.builtin.assert:
+        that:
+          - cluster_name is defined and cluster_name | length > 0
+          - aap_hook_host is defined and aap_hook_host | length > 0
+          - aap_hook_token is defined and aap_hook_token | length > 0
+        fail_msg: "Need cluster_name, aap_hook_host and aap_hook_token"
+        quiet: true
+
+    - name: Check the ManagedCluster exists
+      kubernetes.core.k8s_info:
+        api_version: cluster.open-cluster-management.io/v1
+        kind: ManagedCluster
+        name: "{{ cluster_name }}"
+      register: onboard_mc
+      failed_when: onboard_mc.resources | length != 1
+
+    - name: Enable the managed-serviceaccount add-on for this cluster
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: addon.open-cluster-management.io/v1alpha1
+          kind: ManagedClusterAddOn
+          metadata:
+            name: managed-serviceaccount
+            namespace: "{{ cluster_name }}"
+          spec:
+            installNamespace: "{{ msa_spoke_namespace }}"
+
+    - name: Create the ManagedServiceAccount
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: authentication.open-cluster-management.io/v1beta1
+          kind: ManagedServiceAccount
+          metadata:
+            name: "{{ msa_name }}"
+            namespace: "{{ cluster_name }}"
+          spec:
+            rotation:
+              enabled: true
+              validity: 720h
+
+    - name: Grant the service account least-privilege RBAC on the spoke
+      kubernetes.core.k8s:
+        state: present
+        template: spoke-rbac-manifestwork.yaml.j2
+
+    - name: Create the towerAuthSecret for ClusterCurator
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: "{{ tower_auth_secret }}"
+            namespace: "{{ cluster_name }}"
+            labels:
+              cluster.open-cluster-management.io/type: ansible
+          type: Opaque
+          stringData:
+            host: "{{ aap_hook_host }}"
+            token: "{{ aap_hook_token }}"
+      no_log: true
+
+    - name: Wait for the token to be synced back to the hub
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: Secret
+        name: "{{ msa_name }}"
+        namespace: "{{ cluster_name }}"
+      register: onboard_token
+      until: onboard_token.resources | length == 1
+      retries: 30
+      delay: 10
+      no_log: true
+
+    - name: Done
+      ansible.builtin.debug:
+        msg: "{{ cluster_name }} is ready for ClusterCurator upgrades with AAP hooks"

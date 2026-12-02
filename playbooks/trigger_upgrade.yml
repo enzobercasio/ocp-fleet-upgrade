@@ -1,0 +1,97 @@
+---
+# Starts an upgrade by creating/updating the ClusterCurator on the ACM hub.
+# Run from the CLI now; later this becomes the "Execute" node in the AAP workflow.
+#
+# Single hop:
+#   ansible-playbook playbooks/trigger_upgrade.yml \
+#     -e cluster_name=spoke-01 -e upgrade_mode=single-hop -e target_version=4.21.5
+# EUS-to-EUS:
+#   ansible-playbook playbooks/trigger_upgrade.yml \
+#     -e cluster_name=spoke-01 -e upgrade_mode=eus \
+#     -e intermediate_version=4.21.5 -e target_version=4.22.2
+
+- name: Trigger an ACM ClusterCurator upgrade
+  hosts: localhost
+  gather_facts: false
+  vars:
+    upgrade_mode: single-hop          # single-hop | eus
+    target_version: ""
+    intermediate_version: ""
+    # Default channel: eus-4.y for EUS mode, stable-4.y otherwise (4.y of the target)
+    upgrade_channel: >-
+      {{ ('eus-' if upgrade_mode == 'eus' else 'stable-') ~ (target_version.split('.')[:2] | join('.')) }}
+    monitor_timeout: 150              # minutes ACM waits for the upgrade
+    tower_auth_secret: aap-credential
+    prehook_template: OCP Upgrade - Prehook
+    posthook_template: OCP Upgrade - Posthook
+    smoke_test_urls: []
+    wait_for_curation: false
+    curation_wait_retries: 240        # x 60s
+  tasks:
+    - name: Validate inputs
+      ansible.builtin.assert:
+        that:
+          - cluster_name is defined and cluster_name | length > 0
+          - upgrade_mode in ['single-hop', 'eus']
+          - target_version | length > 0
+          - upgrade_mode != 'eus' or intermediate_version | length > 0
+        fail_msg: "Need cluster_name, upgrade_mode, target_version (and intermediate_version for eus)"
+        quiet: true
+
+    - name: Look for an existing ClusterCurator
+      kubernetes.core.k8s_info:
+        api_version: cluster.open-cluster-management.io/v1beta1
+        kind: ClusterCurator
+        name: "{{ cluster_name }}"
+        namespace: "{{ cluster_name }}"
+      register: existing_curator
+
+    # A finished curation can leave desiredCuration: upgrade in place.
+    # Clearing it first makes sure applying it again starts a new run.
+    - name: Clear a previous desiredCuration
+      kubernetes.core.k8s:
+        api_version: cluster.open-cluster-management.io/v1beta1
+        kind: ClusterCurator
+        name: "{{ cluster_name }}"
+        namespace: "{{ cluster_name }}"
+        state: patched
+        merge_type: merge
+        definition:
+          spec:
+            desiredCuration: null
+      when:
+        - existing_curator.resources | length > 0
+        - existing_curator.resources[0].spec.desiredCuration is defined
+
+    - name: Apply the ClusterCurator
+      kubernetes.core.k8s:
+        state: present
+        template: clustercurator.yaml.j2
+
+    - name: Show how to follow progress
+      ansible.builtin.debug:
+        msg:
+          - "Upgrade requested: {{ cluster_name }} -> {{ target_version }} ({{ upgrade_mode }}, channel {{ upgrade_channel }})"
+          - "Watch: oc get clustercurator {{ cluster_name }} -n {{ cluster_name }} -o jsonpath='{range .status.conditions[*]}{.type}{\"\\t\"}{.status}{\"\\t\"}{.message}{\"\\n\"}{end}'"
+          - "Hook jobs: oc get ansiblejob -n {{ cluster_name }}"
+
+    # Condition type names come from the ClusterCurator controller; check them in your
+    # ACM version with the "Watch" command above before relying on this wait.
+    - name: Wait for the curation to finish
+      kubernetes.core.k8s_info:
+        api_version: cluster.open-cluster-management.io/v1beta1
+        kind: ClusterCurator
+        name: "{{ cluster_name }}"
+        namespace: "{{ cluster_name }}"
+      register: curator_status
+      until: >-
+        (curator_status.resources[0].status.conditions | default([])
+         | selectattr('type', 'equalto', 'clustercurator-job')
+         | selectattr('status', 'equalto', 'True') | list | length > 0)
+        or
+        (curator_status.resources[0].status.conditions | default([])
+         | selectattr('message', 'defined')
+         | selectattr('message', 'search', '(?i)failed') | list | length > 0)
+      retries: "{{ curation_wait_retries }}"
+      delay: 60
+      when: wait_for_curation | bool

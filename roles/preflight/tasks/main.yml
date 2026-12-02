@@ -1,0 +1,102 @@
+---
+# Upgrade-specific pre-flight checks. Runs against the MANAGED cluster.
+# A FAIL here makes the prehook job fail, and ClusterCurator stops before upgrading.
+
+- name: Validate upgrade inputs
+  ansible.builtin.assert:
+    that:
+      - upgrade_mode in ['single-hop', 'eus']
+      - target_version | length > 0
+      - upgrade_mode != 'eus' or intermediate_version | length > 0
+    fail_msg: "Need upgrade_mode (single-hop|eus), target_version, and intermediate_version for eus"
+    quiet: true
+
+- name: Initialise pre-flight lists
+  ansible.builtin.set_fact:
+    upgrade_checks: "{{ upgrade_checks | default([]) }}"
+    pdb_blockers: []
+    apis_in_use: []
+    first_hop: "{{ intermediate_version if upgrade_mode == 'eus' else target_version }}"
+
+# ---------- Upgrade path ----------
+- name: Read ClusterVersion
+  kubernetes.core.k8s_info:
+    api_version: config.openshift.io/v1
+    kind: ClusterVersion
+    name: version
+  register: pre_cv
+
+- name: Work out the update graph view
+  ansible.builtin.set_fact:
+    cv_conditions: "{{ pre_cv.resources[0].status.conditions | default([]) }}"
+    available_versions: "{{ pre_cv.resources[0].status.availableUpdates | default([], true) | map(attribute='version') | list }}"
+    conditional_updates: "{{ pre_cv.resources[0].status.conditionalUpdates | default([], true) }}"
+    is_minor_hop: "{{ (first_hop.split('.')[:2] | join('.')) != (current_version.split('.')[:2] | join('.')) }}"
+
+- name: Get the Upgradeable condition
+  ansible.builtin.set_fact:
+    upgradeable: "{{ (cv_conditions | selectattr('type', 'equalto', 'Upgradeable') | list | first) | default({'status': 'True'}) }}"
+
+- name: Get conditional-update risks for the first hop
+  ansible.builtin.set_fact:
+    first_hop_risks: >-
+      {{ conditional_updates | selectattr('release.version', 'equalto', first_hop)
+         | map(attribute='risks') | flatten | map(attribute='name') | list }}
+    first_hop_conditional: "{{ first_hop in (conditional_updates | map(attribute='release.version') | list) }}"
+
+# ---------- Drain blockers ----------
+- name: Read PodDisruptionBudgets
+  kubernetes.core.k8s_info:
+    api_version: policy/v1
+    kind: PodDisruptionBudget
+  register: pre_pdb
+
+- name: Find PDBs that will block node drain
+  ansible.builtin.set_fact:
+    pdb_blockers: "{{ pdb_blockers + [item.metadata.namespace ~ '/' ~ item.metadata.name] }}"
+  loop: "{{ pre_pdb.resources }}"
+  loop_control:
+    label: "{{ item.metadata.namespace }}/{{ item.metadata.name }}"
+  when:
+    - item.metadata.namespace not in pdb_ignore_namespaces
+    - not (pdb_ignore_openshift_namespaces | bool and item.metadata.namespace is match('openshift-'))
+    - item.status.expectedPods | default(0) | int > 0
+    - item.status.disruptionsAllowed | default(0) | int == 0
+
+# ---------- Deprecated / removed APIs still in use ----------
+- name: Read APIRequestCounts
+  kubernetes.core.k8s_info:
+    api_version: apiserver.openshift.io/v1
+    kind: APIRequestCount
+  register: pre_arc
+
+- name: Find APIs that will be removed and are still being called
+  ansible.builtin.set_fact:
+    apis_in_use: "{{ apis_in_use + [item.metadata.name ~ ' (removed in ' ~ item.status.removedInRelease ~ ')'] }}"
+  loop: "{{ pre_arc.resources }}"
+  loop_control:
+    label: "{{ item.metadata.name }}"
+  when:
+    - item.status.removedInRelease is defined
+    - item.status.requestCount | default(0) | int > 0
+
+# ---------- Record ----------
+- name: Record pre-flight results
+  ansible.builtin.set_fact:
+    upgrade_checks: >-
+      {{ upgrade_checks + [
+           {'name': 'Upgradeable condition',
+            'result': 'FAIL' if (is_minor_hop | bool and upgradeable.status == 'False') else 'PASS',
+            'detail': upgradeable.message | default('Upgradeable=' ~ upgradeable.status)},
+           {'name': 'Update path to ' ~ first_hop ~ ' (' ~ upgrade_mode ~ ')',
+            'result': 'PASS' if first_hop in available_versions else 'WARN',
+            'detail': ('recommended update' if first_hop in available_versions
+                       else 'conditional update, risks: ' ~ (first_hop_risks | join(', ')) if first_hop_conditional | bool
+                       else 'not in channel ' ~ current_channel ~ ' yet; ClusterCurator sets the channel before upgrading')},
+           {'name': 'No PDBs blocking node drain',
+            'result': 'PASS' if pdb_blockers | length == 0 else 'FAIL',
+            'detail': pdb_blockers | join(', ') if pdb_blockers else 'none found'},
+           {'name': 'No removed APIs still in use',
+            'result': 'PASS' if apis_in_use | length == 0 else 'WARN',
+            'detail': apis_in_use | join('; ') if apis_in_use else 'none found'}
+         ] }}

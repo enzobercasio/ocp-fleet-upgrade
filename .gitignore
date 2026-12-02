@@ -1,0 +1,34 @@
+# Secrets: only aap/secrets.example.yml is committed
+aap/secrets.yml
+*secrets*.yml
+!aap/secrets.example.yml
+*.vault
+.vault_pass*
+vault-password*
+.env
+.env.*
+
+# Cluster credentials
+kubeconfig*
+*.kubeconfig
+auth/
+*.pem
+*.key
+*.crt
+*token*.txt
+
+# Ansible local state
+.ansible/
+*.retry
+collections/ansible_collections/
+
+# Local notes / scratch
+context/
+
+# Tooling noise
+__pycache__/
+*.pyc
+*.log
+.DS_Store
+.vscode/
+.idea/

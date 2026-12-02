@@ -1,0 +1,96 @@
+---
+# Shared health checks, used by both the prehook and the posthook.
+# Runs against the MANAGED cluster (connection comes from play-level module_defaults).
+# Each check appends {name, result: PASS|WARN|FAIL, detail} to upgrade_checks.
+
+- name: Initialise health result lists
+  ansible.builtin.set_fact:
+    upgrade_checks: "{{ upgrade_checks | default([]) }}"
+    co_unhealthy: []
+    nodes_not_ready: []
+    mcp_unhealthy: []
+
+# ---------- ClusterVersion ----------
+- name: Read ClusterVersion
+  kubernetes.core.k8s_info:
+    api_version: config.openshift.io/v1
+    kind: ClusterVersion
+    name: version
+  register: health_cv
+
+- name: Record current version
+  ansible.builtin.set_fact:
+    current_version: >-
+      {{ (health_cv.resources[0].status.history
+          | selectattr('state', 'equalto', 'Completed') | first).version }}
+    current_channel: "{{ health_cv.resources[0].spec.channel | default('') }}"
+
+# ---------- ClusterOperators ----------
+- name: Read ClusterOperators
+  kubernetes.core.k8s_info:
+    api_version: config.openshift.io/v1
+    kind: ClusterOperator
+  register: health_co
+
+- name: Find unhealthy ClusterOperators
+  ansible.builtin.set_fact:
+    co_unhealthy: "{{ co_unhealthy + [item.metadata.name] }}"
+  loop: "{{ health_co.resources }}"
+  loop_control:
+    label: "{{ item.metadata.name }}"
+  vars:
+    cond: "{{ item.status.conditions | default([]) | items2dict(key_name='type', value_name='status') }}"
+  when: >-
+    cond.Available | default('Unknown') != 'True'
+    or cond.Degraded | default('False') == 'True'
+    or (health_require_not_progressing | bool and cond.Progressing | default('False') == 'True')
+
+# ---------- Nodes ----------
+- name: Read Nodes
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: Node
+  register: health_nodes
+
+- name: Find nodes that are not Ready or are cordoned
+  ansible.builtin.set_fact:
+    nodes_not_ready: "{{ nodes_not_ready + [item.metadata.name] }}"
+  loop: "{{ health_nodes.resources }}"
+  loop_control:
+    label: "{{ item.metadata.name }}"
+  vars:
+    cond: "{{ item.status.conditions | default([]) | items2dict(key_name='type', value_name='status') }}"
+  when: cond.Ready | default('Unknown') != 'True' or item.spec.unschedulable | default(false)
+
+# ---------- MachineConfigPools ----------
+- name: Read MachineConfigPools
+  kubernetes.core.k8s_info:
+    api_version: machineconfiguration.openshift.io/v1
+    kind: MachineConfigPool
+  register: health_mcp
+
+- name: Find degraded or not-updated MachineConfigPools
+  ansible.builtin.set_fact:
+    mcp_unhealthy: "{{ mcp_unhealthy + [item.metadata.name] }}"
+  loop: "{{ health_mcp.resources }}"
+  loop_control:
+    label: "{{ item.metadata.name }}"
+  vars:
+    cond: "{{ item.status.conditions | default([]) | items2dict(key_name='type', value_name='status') }}"
+  when: cond.Degraded | default('False') == 'True' or cond.Updated | default('Unknown') != 'True'
+
+# ---------- Record ----------
+- name: Record health check results
+  ansible.builtin.set_fact:
+    upgrade_checks: >-
+      {{ upgrade_checks + [
+           {'name': 'ClusterOperators healthy (' ~ health_phase ~ ')',
+            'result': 'PASS' if co_unhealthy | length == 0 else 'FAIL',
+            'detail': co_unhealthy | join(', ') if co_unhealthy else (health_co.resources | length) ~ ' operators OK'},
+           {'name': 'Nodes Ready and schedulable (' ~ health_phase ~ ')',
+            'result': 'PASS' if nodes_not_ready | length == 0 else 'FAIL',
+            'detail': nodes_not_ready | join(', ') if nodes_not_ready else (health_nodes.resources | length) ~ ' nodes OK'},
+           {'name': 'MachineConfigPools updated, not degraded (' ~ health_phase ~ ')',
+            'result': 'PASS' if mcp_unhealthy | length == 0 else 'FAIL',
+            'detail': mcp_unhealthy | join(', ') if mcp_unhealthy else (health_mcp.resources | length) ~ ' pools OK'}
+         ] }}

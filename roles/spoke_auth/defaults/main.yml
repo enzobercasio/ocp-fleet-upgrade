@@ -1,0 +1,7 @@
+---
+# Name of the ManagedServiceAccount created by playbooks/onboard_cluster.yml.
+# ACM syncs its token back to the hub as a Secret of the same name in the cluster namespace.
+msa_name: aap-upgrade-hooks
+
+# Optional override when ManagedCluster.spec.managedClusterClientConfigs has no URL
+spoke_api_url: ""

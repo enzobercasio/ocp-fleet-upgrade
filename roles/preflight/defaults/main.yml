@@ -1,0 +1,14 @@
+---
+# single-hop: current -> target_version (e.g. 4.20.x -> 4.21.y, or a z-stream)
+# eus:        current EUS -> intermediate_version (odd minor) -> target_version (next EUS)
+upgrade_mode: single-hop
+target_version: ""
+intermediate_version: ""
+
+# PDBs in these namespaces are ignored by the drain-blocker check
+pdb_ignore_namespaces: []
+# Single-node OpenShift: platform PDBs legitimately allow 0 disruptions, so skip openshift-*
+pdb_ignore_openshift_namespaces: false
+
+# In EUS mode, pause non-master MCPs so workers reboot only once (at the final version)
+pause_worker_pools_for_eus: true

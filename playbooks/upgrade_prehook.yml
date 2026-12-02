@@ -1,0 +1,74 @@
+---
+# ClusterCurator PREHOOK: the gate before ACM starts the upgrade.
+# If this job fails, ClusterCurator stops and the cluster is not touched.
+#
+# Extra vars (set by the ClusterCurator hook, see templates/clustercurator.yaml.j2):
+#   cluster_name, upgrade_mode (single-hop|eus), target_version, intermediate_version
+#
+# Local test:
+#   export K8S_AUTH_HOST=https://api.hub.example.com:6443 K8S_AUTH_API_KEY=$(oc whoami -t)
+#   ansible-playbook playbooks/upgrade_prehook.yml \
+#     -e cluster_name=spoke-01 -e upgrade_mode=single-hop -e target_version=4.21.5
+
+- name: Prehook | get access to the managed cluster (via ACM hub)
+  hosts: localhost
+  gather_facts: false
+  roles:
+    - spoke_auth
+
+- name: Prehook | pre-flight checks on the managed cluster
+  hosts: localhost
+  gather_facts: false
+  module_defaults:
+    group/kubernetes.core.k8s:
+      host: "{{ spoke_api }}"
+      api_key: "{{ spoke_token }}"
+      ca_cert: "{{ spoke_ca_file }}"
+      validate_certs: "{{ spoke_validate_certs | default(true) }}"
+  tasks:
+    - name: Pre-flight
+      block:
+        - name: Cluster health
+          ansible.builtin.include_role:
+            name: cluster_health
+          vars:
+            health_phase: pre
+
+        - name: Upgrade readiness
+          ansible.builtin.include_role:
+            name: preflight
+
+        - name: Gate - stop the upgrade on any FAIL
+          ansible.builtin.assert:
+            that: failed_checks | length == 0
+            fail_msg: "Pre-flight FAILED: {{ failed_checks | join('; ') }}"
+            success_msg: "Pre-flight passed, handing back to ClusterCurator"
+          vars:
+            failed_checks: >-
+              {{ upgrade_checks | selectattr('result', 'equalto', 'FAIL')
+                 | map(attribute='name') | list }}
+
+        - name: Pause worker pools (EUS-to-EUS)
+          ansible.builtin.include_role:
+            name: preflight
+            tasks_from: pause_workers
+          when:
+            - upgrade_mode | default('single-hop') == 'eus'
+            - pause_worker_pools_for_eus | default(true) | bool
+
+      rescue:
+        - name: Remember what failed
+          ansible.builtin.set_fact:
+            hook_error: "{{ ansible_failed_task.name }}: {{ ansible_failed_result.msg | default('see job output') }}"
+
+      always:
+        - name: Record evidence
+          ansible.builtin.include_role:
+            name: evidence
+          vars:
+            evidence_phase: prehook
+
+    - name: Fail the hook so ClusterCurator does not upgrade
+      ansible.builtin.fail:
+        msg: "{{ hook_error }}"
+      when: hook_error is defined

@@ -1,0 +1,42 @@
+---
+# EUS-to-EUS only: control plane is now at the final version, so let workers roll once.
+
+- name: Read MachineConfigPools
+  kubernetes.core.k8s_info:
+    api_version: machineconfiguration.openshift.io/v1
+    kind: MachineConfigPool
+  register: unpause_mcp
+
+- name: Unpause paused MachineConfigPools
+  kubernetes.core.k8s:
+    api_version: machineconfiguration.openshift.io/v1
+    kind: MachineConfigPool
+    name: "{{ item }}"
+    state: patched
+    definition:
+      spec:
+        paused: false
+  loop: >-
+    {{ unpause_mcp.resources | selectattr('spec.paused', 'defined')
+       | selectattr('spec.paused') | map(attribute='metadata.name') | list }}
+
+- name: Give the Machine Config Operator time to start rolling
+  ansible.builtin.pause:
+    seconds: 60
+
+- name: Wait for every MachineConfigPool to finish updating
+  kubernetes.core.k8s_info:
+    api_version: machineconfiguration.openshift.io/v1
+    kind: MachineConfigPool
+  register: wait_mcp
+  until: >-
+    (wait_mcp.resources | map(attribute='status.updatedMachineCount', default=-1) | list)
+    == (wait_mcp.resources | map(attribute='status.machineCount', default=-2) | list)
+  retries: "{{ mcp_wait_retries }}"
+  delay: "{{ mcp_wait_delay }}"
+
+- name: Record the unpause in the evidence
+  ansible.builtin.set_fact:
+    upgrade_checks: >-
+      {{ upgrade_checks + [{'name': 'Worker pools unpaused and rolled', 'result': 'PASS',
+         'detail': 'all pools report updatedMachineCount == machineCount'}] }}

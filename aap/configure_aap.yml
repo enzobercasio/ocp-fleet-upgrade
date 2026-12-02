@@ -1,0 +1,19 @@
+---
+# Creates the phase-1 AAP objects (credential types, credentials, project,
+# inventory, job templates) as code.
+#
+#   ansible-galaxy collection install -r collections/requirements.yml
+#   ansible-playbook aap/configure_aap.yml -e @aap/secrets.yml   # vault this file
+#
+# aap/secrets.yml needs: aap_hostname, aap_username, aap_password, aap_validate_certs,
+#   hub_api_url, hub_token, evidence_repo_url, evidence_git_user, evidence_git_token,
+#   aap_hook_token, project_scm_url
+
+- name: Configure AAP for ACM ClusterCurator upgrade hooks
+  hosts: localhost
+  gather_facts: false
+  connection: local
+  vars_files:
+    - vars/aap_config.yml
+  roles:
+    - infra.aap_configuration.dispatch

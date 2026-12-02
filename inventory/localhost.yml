@@ -1,0 +1,7 @@
+---
+# Hooks and the trigger talk to Kubernetes APIs only, so everything runs on localhost.
+all:
+  hosts:
+    localhost:
+      ansible_connection: local
+      ansible_python_interpreter: "{{ ansible_playbook_python }}"

@@ -1,0 +1,6 @@
+---
+collections:
+  - name: kubernetes.core
+    version: ">=3.0.0"
+  # Only needed by aap/configure_aap.yml (config-as-code for the AAP objects)
+  - name: infra.aap_configuration
