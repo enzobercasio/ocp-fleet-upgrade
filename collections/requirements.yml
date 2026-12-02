@@ -1,6 +1,7 @@
 ---
+# Installed by AAP on project sync, and needed to run the playbooks locally.
+# Keep this to what the hook/trigger/onboard playbooks use. aap/requirements.yml has the
+# config-as-code collections, which come from Red Hat Automation Hub.
 collections:
   - name: kubernetes.core
     version: ">=3.0.0"
-  # Only needed by aap/configure_aap.yml (config-as-code for the AAP objects)
-  - name: infra.aap_configuration

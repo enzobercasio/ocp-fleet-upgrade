@@ -1,0 +1,10 @@
+---
+# Only for aap/configure_aap.yml, run from your workstation. Not installed by AAP.
+# infra.aap_configuration depends on ansible.platform and ansible.controller, which are
+# certified collections on Red Hat Automation Hub only (not on galaxy.ansible.com).
+# See "Installing the config-as-code collections" in README.md.
+collections:
+  - name: infra.aap_configuration
+    version: ">=3.0.0"
+  - name: ansible.platform
+  - name: ansible.controller

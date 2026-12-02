@@ -96,7 +96,7 @@ if command -v ansible-galaxy >/dev/null 2>&1; then
   v=$(ansible-galaxy collection list infra.aap_configuration 2>/dev/null | awk '$1 == "infra.aap_configuration" { print $2; exit }')
   if [ -n "$v" ]; then pass "infra.aap_configuration $v"
   else warn "infra.aap_configuration not installed (only aap/configure_aap.yml needs it)" \
-            "ansible-galaxy collection install -r collections/requirements.yml"; fi
+            "ansible-galaxy collection install -r aap/requirements.yml (needs Automation Hub, see README)"; fi
 fi
 
 if command -v ansible-playbook >/dev/null 2>&1; then

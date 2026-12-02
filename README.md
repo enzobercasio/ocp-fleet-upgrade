@@ -45,7 +45,7 @@ and the spoke service account gets only least-privilege RBAC, which ACM delivers
 | `roles/postflight` | Outcome checks + `unpause_workers.yml` |
 | `roles/evidence` | JSON + Markdown report, `set_stats`, push to Git |
 | `acm/hub-rbac.yaml` | Hub service account for the "ACM Hub" credential |
-| `aap/` | Config-as-code for the AAP objects (`infra.aap_configuration`) |
+| `aap/` | Config-as-code for the AAP objects (`infra.aap_configuration`, from `aap/requirements.yml`) |
 | `demo/pdb-blocker.yaml` | The planted failure for the demo |
 | `scripts/verify_prereqs.sh` | Read-only prerequisite and onboarding check (PASS/WARN/FAIL) |
 | `tests/` | Offline test: runs the hooks against a fake hub + spoke API, no cluster needed |
@@ -84,12 +84,17 @@ Each check is recorded as `PASS`, `WARN` or `FAIL`. **Only FAIL blocks the upgra
 Check all of this, and the lab checklist below, with one read-only script (log in to the hub first):
 
 ```bash
-scripts/verify_prereqs.sh                  # local tools + hub
-scripts/verify_prereqs.sh -c spoke-01      # + onboarding, spoke access via the MSA token, AAP templates
+# local tools + hub
+scripts/verify_prereqs.sh
+# + onboarding, spoke access via the MSA token, AAP templates
+scripts/verify_prereqs.sh -c spoke-01
 EVIDENCE_REPO_URL=https://github.com/<you>/ocp-upgrade-evidence.git scripts/verify_prereqs.sh --all
 ```
 
 ## Setup
+
+On zsh (the macOS default), run `setopt interactive_comments` first, so the `#` comments in
+these blocks can be pasted as they are.
 
 ```bash
 # 1. Hub identity for AAP
@@ -99,9 +104,13 @@ HUB_TOKEN=$(oc get secret aap-fleet-upgrade-token -n aap-fleet-upgrade -o jsonpa
 # 2. Push this repo to Git (the AAP project points at it)
 
 # 3. AAP objects as code
-cp aap/secrets.example.yml aap/secrets.yml   # fill in, then: ansible-vault encrypt aap/secrets.yml
+# fill in (see below), then: ansible-vault encrypt aap/secrets.yml
+cp aap/secrets.example.yml aap/secrets.yml
 ansible-galaxy collection install -r collections/requirements.yml
+# needs Automation Hub, see below
+ansible-galaxy collection install -r aap/requirements.yml
 ansible-playbook aap/configure_aap.yml -e @aap/secrets.yml --ask-vault-pass
+#    Then give the hook user Execute on the two hook templates (see "aap_hook_token" below)
 
 # 4. Onboard each managed cluster (AAP: launch "OCP Upgrade - Onboard Cluster")
 #    or from the CLI:
@@ -111,7 +120,131 @@ ansible-playbook playbooks/onboard_cluster.yml -e cluster_name=spoke-01 \
 
 # 5. Check onboarding worked
 oc get managedserviceaccount,manifestwork,secret -n spoke-01 | grep -E 'aap-upgrade-hooks|aap-credential'
+scripts/verify_prereqs.sh -c spoke-01
 ```
+
+### Installing the config-as-code collections
+
+`collections/requirements.yml` holds only `kubernetes.core`. AAP installs it on every
+project sync, and the hook playbooks need nothing else.
+
+`aap/requirements.yml` is for `configure_aap.yml` only, which you run from your workstation.
+`infra.aap_configuration` depends on `ansible.platform` and `ansible.controller`. Those are
+certified collections on **Red Hat Automation Hub**, not on galaxy.ansible.com. Without
+Automation Hub, `ansible-galaxy` loops for a long time ("looking at multiple versions of
+infra.aap_configuration") and then fails or settles on an old version.
+
+1. Get an offline token from https://console.redhat.com/ansible/automation-hub/token.
+2. Point `ansible-galaxy` at Automation Hub first and Galaxy second, for this shell only.
+   The token stays out of `ansible.cfg` and your shell history:
+   ```bash
+   export ANSIBLE_GALAXY_SERVER_LIST=automation_hub,galaxy
+   export ANSIBLE_GALAXY_SERVER_AUTOMATION_HUB_URL=https://console.redhat.com/api/automation-hub/content/published/
+   export ANSIBLE_GALAXY_SERVER_AUTOMATION_HUB_AUTH_URL=https://sso.redhat.com/auth/realms/redhat-external/protocol/openid-connect/token
+   export ANSIBLE_GALAXY_SERVER_GALAXY_URL=https://galaxy.ansible.com/
+   read -rs ANSIBLE_GALAXY_SERVER_AUTOMATION_HUB_TOKEN && export ANSIBLE_GALAXY_SERVER_AUTOMATION_HUB_TOKEN
+
+   ansible-galaxy collection install -r aap/requirements.yml
+   ```
+
+### Filling in `aap/secrets.yml`
+
+`aap/secrets.yml` is git-ignored. Encrypt it once it's filled in:
+`ansible-vault encrypt aap/secrets.yml`.
+
+| Key | Where it comes from |
+|---|---|
+| `aap_hostname`, `aap_username`, `aap_password` | Your AAP admin login. For AAP 2.5+ use the platform gateway URL. Only `configure_aap.yml` uses these. |
+| `project_scm_url` | This repo's HTTPS clone URL. If the repo is private, the AAP project also needs a GitHub credential. |
+| `hub_api_url`, `hub_token` | The ACM hub (see below) |
+| `evidence_repo_url`, `evidence_git_user`, `evidence_git_token` | The evidence repo (see below) |
+| `aap_hook_token` | A token that can only launch the hook templates (see below) |
+
+#### `hub_api_url` and `hub_token`
+
+Log in to the hub as cluster-admin, then:
+
+```bash
+# hub_api_url, e.g. https://api.hub.example.com:6443
+oc whoami --show-server
+
+oc apply -f acm/hub-rbac.yaml
+# hub_token (eyJ...)
+oc get secret aap-fleet-upgrade-token -n aap-fleet-upgrade \
+  -o jsonpath='{.data.token}' | base64 -d; echo
+```
+
+If the token comes back empty, wait a few seconds and run the command again. To test it:
+
+```bash
+oc --server="$(oc whoami --show-server)" \
+   --token="$(oc get secret aap-fleet-upgrade-token -n aap-fleet-upgrade -o jsonpath='{.data.token}' | base64 -d)" \
+   get managedclusters
+```
+
+Don't use `oc whoami -t`. That is your personal login token: it expires in about a day and
+has all your permissions.
+
+#### `evidence_repo_url`, `evidence_git_user` and `evidence_git_token`
+
+1. Create an empty **private** repo, e.g. `ocp-upgrade-evidence`, with at least one commit on
+   `main`. The evidence push fails if the branch doesn't exist.
+   ```bash
+   gh repo create ocp-upgrade-evidence --private --add-readme
+   ```
+2. Create a GitHub **fine-grained** personal access token:
+   *Settings → Developer settings → Personal access tokens → Fine-grained tokens*.
+   - Repository access: **Only select repositories** → the evidence repo
+   - Permissions: **Contents: Read and write**, nothing else
+   - An expiry that covers your demo
+3. Fill in `evidence_repo_url` (the HTTPS clone URL), `evidence_git_user` (your GitHub
+   username) and `evidence_git_token`.
+
+Don't use your `gh` login token or a classic token. Those can reach all your repos, and this
+one is stored in AAP.
+
+#### `aap_hook_token`
+
+This is the token ClusterCurator uses to launch the hook templates. Onboarding copies it into
+each cluster's `aap-credential` secret on the hub, so give it as little access as possible:
+a dedicated user who can only **execute** the two hook templates.
+
+The templates only exist after `configure_aap.yml` has run, so create the user and token
+first and grant the access afterwards.
+
+1. **Create the user.** In AAP, go to *Access Management → Users → Create user*:
+   username `acm-hooks`, user type **Normal user**, organization `Default`.
+2. **Create a `write`-scoped token for that user.** `curl` asks for the password:
+   ```bash
+   # same as aap_hostname
+   AAP=https://aap.example.com
+
+   # AAP 2.5+ (platform gateway)
+   curl -s -u acm-hooks -X POST "$AAP/api/gateway/v1/tokens/" \
+     -H 'Content-Type: application/json' \
+     -d '{"description":"ACM ClusterCurator hooks","scope":"write"}' \
+     | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])'
+
+   # AAP 2.4: use $AAP/api/v2/tokens/ instead
+   ```
+   Or sign in as `acm-hooks` in the UI and go to the user menu → *User details → Tokens →
+   Create token*, with scope **Write**. A `read` token can't launch jobs. AAP shows the token
+   only once, so copy it into `aap_hook_token`.
+3. **Run `configure_aap.yml`** (step 3 above).
+4. **Grant Execute.** For both *OCP Upgrade - Prehook* and *OCP Upgrade - Posthook*, go to
+   *Automation Execution → Templates → (template) → User access → Add roles*, then choose user
+   `acm-hooks` and the role **JobTemplate Execute**. Don't grant anything else.
+5. **Verify:**
+   ```bash
+   read -rs AAP_TOKEN && export AAP_TOKEN AAP_HOST=https://aap.example.com
+   scripts/verify_prereqs.sh
+   ```
+   AAP should report that the token is valid, that both hook templates prompt for variables
+   on launch, and that the token can launch both. The Trigger and Onboard templates show as
+   "not visible to this token", which is expected.
+
+**Lab shortcut:** an admin token works without steps 1 and 4, but every onboarded cluster's
+hub namespace would then hold full AAP admin rights. Use it only on a throwaway lab.
 
 ## Run an upgrade
 
